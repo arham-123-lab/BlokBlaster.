@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Block Blast - Lengkap</title>
+<style>
+  :root{--bg:#0f1724;--panel:#0b1220;--accent:#06b6d4;--muted:#94a3b8}
+  *{box-sizing:border-box;font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial}
+  body{margin:0;background:linear-gradient(180deg,var(--bg),#061022);color:#e6eef6;display:flex;align-items:center;justify-content:center;height:100vh}
+  .wrap{width:980px;max-width:98vw;background:linear-gradient(180deg,#07102866,#071028);border-radius:12px;padding:18px;box-shadow:0 8px 30px rgba(2,6,23,.7);display:grid;grid-template-columns:1fr 320px;gap:18px}
+  header{grid-column:1/3;display:flex;align-items:center;justify-content:space-between}
+  h1{font-size:18px;margin:0;color:var(--accent)}
+  .controls{display:flex;gap:8px;align-items:center}
+  button{background:#062233;border:1px solid #123046;color:#d7eef7;padding:8px 10px;border-radius:8px;cursor:pointer}
+  button.secondary{background:transparent;border:1px solid #113248;color:var(--muted)}
+  .board{background:linear-gradient(#081428,#07121a);padding:12px;border-radius:10px;display:flex;align-items:center;justify-content:center}
+  canvas{background:#071a2b;border-radius:6px}
+  .sidebar{background:linear-gradient(180deg,#071827,#06121a);padding:12px;border-radius:10px;display:flex;flex-direction:column;gap:12px}
+  .pieces{display:flex;flex-direction:column;gap:10px;align-items:center}
+  .slot{width:260px;height:80px;background:#06162a;border-radius:8px;padding:8px;display:flex;gap:8px;align-items:center;justify-content:space-around}
+  .piece-canvas{width:70px;height:70px;background:transparent;border-radius:6px}
+  .meta{display:flex;flex-direction:column;gap:6px}
+  .meta .row{display:flex;gap:8px;align-items:center}
+  .score{font-size:18px;color:#c7f0f8}
+  .small{font-size:12px;color:var(--muted)}
+  .muted{color:var(--muted)}
+  .hint{font-size:13px;color:#bfeefb}
+  footer{grid-column:1/3;text-align:center;color:var(--muted);font-size:13px}
+  @media(max-width:880px){.wrap{grid-template-columns:1fr;max-height:95vh;overflow:auto}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Block Blast — Lengkap</h1>
+    <div class="controls">
+      <div class="score">Skor: <span id="score">0</span></div>
+      <button id="restart">Restart</button>
+      <button id="hint" class="secondary">Tips</button>
+    </div>
+  </header>
+
+  <section class="board">
+    <canvas id="grid" width="500" height="500"></canvas>
+  </section>
+
+  <aside class="sidebar">
+    <div class="meta">
+      <div class="row"><div class="small">Best score:</div><div id="best" style="margin-left:6px">0</div></div>
+      <div class="row"><div class="small">Mode:</div><select id="mode"><option value="normal">Normal</option><option value="hard">Hard</option></select></div>
+    </div>
+
+    <div class="pieces">
+      <div class="slot" id="slot1"></div>
+      <div class="slot" id="slot2"></div>
+      <div class="slot" id="slot3"></div>
+    </div>
+
+    <div class="hint">Cara main: Pilih salah satu potongan di sebelah kanan lalu letakkan pada papan 10×10. Bentuk garis penuh akan hilang. Permainan berakhir jika tidak ada ruang untuk ketiga potongan.</div>
+  </aside>
+
+  <footer>Disimulasikan oleh ChatGPT — versi edukasi. Selamat bermain!</footer>
+</div>
+
+<script>
+// ======= Konfigurasi =======
+const COLS = 10, ROWS = 10; const CELL = 50; // canvas 500x500
+const colors = ['#06b6d4','#f97316','#60a5fa','#f472b6','#34d399','#facc15','#a78bfa'];
+
+// ======= Helper shapes (blok) =======
+const SHAPES = [
+  // single
+  [[1]],
+  // 2-line
+  [[1,1]],
+  [[1],[1]],
+  // 3-line
+  [[1,1,1]],
+  [[1],[1],[1]],
+  [[1,1],[1,0]], // small L
+  [[1,0],[1,1]],
+  [[1,1],[1,1]], // 2x2 square
+  // tetromino-like small pieces
+  [[1,1,1,1]],
+  [[1],[1,1]],
+  [[1,0],[1,0],[1,1]],
+  [[1,1,1],[0,1,0]]
+];
+
+// allow larger random combos
+function randomShape(){
+  // sometimes combine shapes to make variety
+  if(Math.random()<0.18){
+    // make random 3x3-ish blob
+    let h = 2+Math.floor(Math.random()*3);
+    let w = 2+Math.floor(Math.random()*3);
+    let g=[]; for(let r=0;r<h;r++){g[r]=[]; for(let c=0;c<w;c++) g[r][c]=(Math.random()<0.55)?1:0}
+    // ensure at least one 1
+    if(g.flat().every(x=>x===0)) g[0][0]=1;
+    return g;
+  }
+  return SHAPES[Math.floor(Math.random()*SHAPES.length)];
+}
+
+// ======= Game state =======
+let grid = Array.from({length:ROWS},()=>Array.from({length:COLS},()=>0));
+let currentPieces = []; let score = 0; let best = localStorage.getItem('bb_best')||0;
+let selected = null; // {index, shape, color}
+
+// ======= Canvas =======
+const canvas = document.getElementById('grid'); const ctx = canvas.getContext('2d');
+canvas.width = COLS*CELL; canvas.height = ROWS*CELL;
+
+// draw grid
+function draw(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  // bg
+  ctx.fillStyle='#071a2b'; ctx.fillRect(0,0,canvas.width,canvas.height);
+  // filled cells
+  for(let r=0;r<ROWS;r++){
+    for(let c=0;c<COLS;c++){
+      if(grid[r][c]){
+        ctx.fillStyle = grid[r][c];
+        roundRect(ctx,c*CELL+3,r*CELL+3,CELL-6,CELL-6,6,true,false);
+      }
+    }
+  }
+  // grid lines
+  ctx.strokeStyle='rgba(255,255,255,0.06)'; ctx.lineWidth=1;
+  for(let i=0;i<=COLS;i++){ctx.beginPath();ctx.moveTo(i*CELL,0);ctx.lineTo(i*CELL,canvas.height);ctx.stroke();}
+  for(let i=0;i<=ROWS;i++){ctx.beginPath();ctx.moveTo(0,i*CELL);ctx.lineTo(canvas.width,i*CELL);ctx.stroke();}
+
+  // draw dragging preview
+  if(selected && selected.previewPos){
+    const {x,y} = selected.previewPos; const shape = selected.shape; const color = selected.color;
+    ctx.globalAlpha = 0.7; for(let r=0;r<shape.length;r++){for(let c=0;c<shape[r].length;c++){if(shape[r][c]){ let px = (x+c)*CELL; let py=(y+r)*CELL; ctx.fillStyle=color; roundRect(ctx,px+3,py+3,CELL-6,CELL-6,6,true,false)}}} ctx.globalAlpha=1;
+  }
+}
+
+function roundRect(ctx, x, y, w, h, r, fill, stroke) {
+  if (typeof r === 'undefined') r = 5;
+  ctx.beginPath(); ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  if (fill) ctx.fill(); if (stroke) ctx.stroke();
+}
+
+// ======= Pieces UI =======
+function renderSlots(){
+  for(let i=1;i<=3;i++){
+    const el = document.getElementById('slot'+i); el.innerHTML='';
+    const piece = currentPieces[i-1]; if(!piece) continue;
+    const wrapper = document.createElement('div'); wrapper.style.display='flex'; wrapper.style.gap='8px'; wrapper.style.alignItems='center'; wrapper.style.width='100%';
+    const pc = document.createElement('canvas'); pc.width=70; pc.height=70; pc.className='piece-canvas';
+    const pctx = pc.getContext('2d'); drawPieceOnCanvas(pctx,piece.shape,piece.color,70);
+    wrapper.appendChild(pc);
+    const btns = document.createElement('div'); btns.style.display='flex'; btns.style.flexDirection='column'; btns.style.gap='6px';
+    const placeBtn = document.createElement('button'); placeBtn.textContent='Pilih'; placeBtn.onclick = ()=>selectPiece(i-1);
+    const rotateBtn = document.createElement('button'); rotateBtn.textContent='Putar'; rotateBtn.onclick = ()=>{ rotatePiece(i-1); }
+    btns.appendChild(placeBtn); btns.appendChild(rotateBtn);
+    wrapper.appendChild(btns);
+    el.appendChild(wrapper);
+  }
+}
+
+function drawPieceOnCanvas(pctx, shape, color, size){
+  pctx.clearRect(0,0,size,size);
+  const cell = Math.floor(size/Math.max(shape.length, shape[0].length||shape[0].length));
+  const offX = (size - (shape[0].length*cell))/2; const offY = (size - (shape.length*cell))/2;
+  for(let r=0;r<shape.length;r++){
+    for(let c=0;c<shape[r].length;c++){
+      if(shape[r][c]){
+        pctx.fillStyle = color; roundRect(pctx, offX + c*cell +2, offY + r*cell +2, cell-4, cell-4, 4, true, false);
+      }
+    }
+  }
+}
+
+// ======= Game logic =======
+function refillIfNeeded(){
+  for(let i=0;i<3;i++){ if(!currentPieces[i]) currentPieces[i]=makePiece(); }
+  renderSlots();
+}
+function makePiece(){ return {shape: clone(randomShape()), color: colors[Math.floor(Math.random()*colors.length)]}; }
+function clone(a){ return a.map(r=>r.slice()) }
+
+function rotatePiece(index){ if(!currentPieces[index]) return; let s = currentPieces[index].shape; currentPieces[index].shape = rotateMatrix(s); renderSlots(); }
+function rotateMatrix(m){ const h=m.length, w=m[0].length; let out = Array.from({length:w},()=>Array.from({length:h},()=>0)); for(let r=0;r<h;r++) for(let c=0;c<w;c++) out[c][h-1-r]=m[r][c];
+  // trim empty rows/cols
+  return trim(out);
+}
+function trim(mat){ // remove empty border rows/cols
+  // trim top
+  while(mat.length>0 && mat[0].every(x=>x===0)) mat.shift();
+  // trim bottom
+  while(mat.length>0 && mat[mat.length-1].every(x=>x===0)) mat.pop();
+  // trim left
+  if(mat.length==0) return [[0]];
+  while(mat[0].length>0 && mat.every(row=>row[0]===0)) mat.forEach(row=>row.shift());
+  // trim right
+  while(mat[0].length>0 && mat.every(row=>row[row.length-1]===0)) mat.forEach(row=>row.pop());
+  return mat;
+}
+
+function canPlace(shape, x, y){
+  for(let r=0;r<shape.length;r++){
+    for(let c=0;c<shape[r].length;c++){
+      if(shape[r][c]){
+        let gx = x+c, gy = y+r;
+        if(gx<0||gy<0||gx>=COLS||gy>=ROWS) return false;
+        if(grid[gy][gx]) return false;
+      }
+    }
+  }
+  return true;
+}
+
+function placePiece(index, x, y){
+  const piece = currentPieces[index]; if(!piece) return false;
+  if(!canPlace(piece.shape,x,y)) return false;
+  for(let r=0;r<piece.shape.length;r++) for(let c=0;c<piece.shape[r].length;c++) if(piece.shape[r][c]) grid[y+r][x+c]=piece.color;
+  currentPieces[index]=null; selected=null; clearLines(); refillIfNeeded(); updateScoreDisplay(); checkGameOver(); renderSlots(); draw(); return true;
+}
+
+function clearLines(){
+  let cleared = 0;
+  // check rows
+  for(let r=ROWS-1;r>=0;r--){ if(grid[r].every(c=>c!==0)){ // remove row -> shift down
+      cleared += 1; grid.splice(r,1); grid.unshift(Array.from({length:COLS},()=>0)); r++;
+    }}
+  // check cols
+  for(let c=0;c<COLS;c++){
+    let full = true; for(let r=0;r<ROWS;r++) if(!grid[r][c]){ full=false; break; }
+    if(full){ cleared += ROWS; // clear column
+      for(let r=0;r<ROWS;r++) grid[r][c]=0; }
+  }
+  if(cleared>0){ score += cleared*10; if(score>best){best=score; localStorage.setItem('bb_best',best);} }
+}
+
+function checkGameOver(){
+  // if none of current pieces can be placed anywhere -> game over
+  for(let i=0;i<3;i++){
+    const p = currentPieces[i]; if(!p) continue;
+    for(let y=0;y<ROWS;y++) for(let x=0;x<COLS;x++) if(canPlace(p.shape,x,y)) return false;
+  }
+  // no place
+  setTimeout(()=>{ if(confirm('Game Over! Skor: '+score+'\nMulai ulang?')) restart(); },50);
+  return true;
+}
+
+function restart(){ grid = Array.from({length:ROWS},()=>Array.from({length:COLS},()=>0)); currentPieces=[null,null,null]; score=0; selected=null; refillIfNeeded(); updateScoreDisplay(); draw(); }
+
+function updateScoreDisplay(){ document.getElementById('score').textContent = score; document.getElementById('best').textContent = best; }
+
+// ======= Input handling (mouse & touch) =======
+let isDragging = false;
+function selectPiece(i){ if(!currentPieces[i]) return; selected = {index:i, shape:clone(currentPieces[i].shape), color:currentPieces[i].color}; // selected for placement
+  // highlight preview position at 0,0
+  selected.previewPos = {x:0,y:0}; draw(); }
+
+canvas.addEventListener('mousemove', (e)=>{
+  if(!selected) return;
+  const rect = canvas.getBoundingClientRect(); const mx = e.clientX-rect.left; const my = e.clientY-rect.top;
+  const gridX = Math.floor(mx/CELL); const gridY = Math.floor(my/CELL);
+  selected.previewPos = {x:gridX,y:gridY}; draw();
+});
+canvas.addEventListener('mouseleave', ()=>{ if(selected){ selected.previewPos=null; draw(); }});
+canvas.addEventListener('click', (e)=>{
+  if(!selected) return; const rect = canvas.getBoundingClientRect(); const mx = e.clientX-rect.left; const my = e.clientY-rect.top; const gx=Math.floor(mx/CELL), gy=Math.floor(my/CELL);
+  if(placePiece(selected.index,gx,gy)){ draw(); }
+});
+
+// allow touch
+canvas.addEventListener('touchmove',(ev)=>{ ev.preventDefault(); if(!selected) return; const t = ev.touches[0]; const rect = canvas.getBoundingClientRect(); const mx = t.clientX-rect.left; const my = t.clientY-rect.top; selected.previewPos={x:Math.floor(mx/CELL),y:Math.floor(my/CELL)}; draw();},{passive:false});
+canvas.addEventListener('touchend',(ev)=>{ if(!selected) return; const rect = canvas.getBoundingClientRect(); // use last preview
+  const pos = selected.previewPos; if(pos) { placePiece(selected.index,pos.x,pos.y); draw(); } },{passive:true});
+
+// slots buttons already created; also support clicking on slot canvases
+// add click handlers to dynamic canvases via delegation
+function initSlotClick(){ ['slot1','slot2','slot3'].forEach((id,idx)=>{
+  document.getElementById(id).addEventListener('click',(e)=>{
+    // if clicked canvas area -> pick
+    selectPiece(idx);
+  });
+}); }
+
+// hints
+document.getElementById('hint').addEventListener('click',()=>{
+  alert('Tip: Sisakan ruang untuk potongan 4x1. Cobalah menempatkan potongan kecil di sudut agar garis lebih mudah terbentuk.');
+});
+
+// restart
+document.getElementById('restart').addEventListener('click',()=>{ if(confirm('Mulai ulang permainan?')) restart(); });
+
+// mode
+document.getElementById('mode').addEventListener('change',(e)=>{ if(e.target.value==='hard'){ // in hard mode spawn rarer large shapes
+  // tweak shape generator probability by reducing refill randomness – but for simplicity we'll leave shapes same
+ } });
+
+// init
+refillIfNeeded(); initSlotClick(); updateScoreDisplay(); draw();
+
+  // === Musik Latar ===
+  const bgm = new Audio('https://cdn.pixabay.com/download/audio/2022/03/02/audio_7e31a24c85.mp3?filename=lofi-chill-110058.mp3');
+  bgm.loop = true;
+  bgm.volume = 0.4;
+  bgm.play();
+
+  // === Efek Suara ===
+  const s_place = new Audio('https://cdn.pixabay.com/download/audio/2022/03/15/audio_7a665fb692.mp3?filename=click-124467.mp3');
+  const s_clear = new Audio('https://cdn.pixabay.com/download/audio/2022/03/15/audio_ae7e9c3a3f.mp3?filename=interface-124464.mp3');
+  const s_gameover = new Audio('https://cdn.pixabay.com/download/audio/2022/03/15/audio_6c6f2e65d1.mp3?filename=error-126627.mp3');
+
+  // Tambahkan suara saat menempatkan potongan
+  const _origPlace = placePiece;
+  placePiece = function(index, x, y){
+    const ok = _origPlace(index, x, y);
+    if(ok) s_place.play();
+    return ok;
+  }
+
+  // Tambahkan suara saat garis dihapus
+  const _origClear = clearLines;
+  clearLines = function(){
+    const before = score;
+    _origClear();
+    if(score > before) s_clear.play();
+  }
+
+  // Tambahkan suara saat game over
+  const _origGameOver = checkGameOver;
+  checkGameOver = function(){
+    const over = _origGameOver();
+    if(over) s_gameover.play();
+    return over;
+  }
+</script>
+</body>
+</html>
